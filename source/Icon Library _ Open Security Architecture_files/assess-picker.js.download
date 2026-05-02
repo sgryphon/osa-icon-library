@@ -1,0 +1,422 @@
+/**
+ * <osa-assess-picker> Web Component
+ * Modal pattern picker for launching assessments from anywhere on the site.
+ * Intercepts clicks on href="/assess" links and opens a modal instead.
+ * ~3KB gzipped. No dependencies.
+ */
+class OsaAssessPicker extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this._patterns = null;
+    this._assessments = null;
+    this._open = false;
+    this._loading = false;
+    this._search = '';
+    this._page = 1;
+    this._pageSize = 10;
+  }
+
+  connectedCallback() {
+    this._render();
+    this._interceptLinks();
+    // Prefetch data after page settles so modal opens instantly
+    if ('requestIdleCallback' in window) {
+      requestIdleCallback(() => this._fetchData());
+    } else {
+      setTimeout(() => this._fetchData(), 1000);
+    }
+  }
+
+  disconnectedCallback() {
+    if (this._clickHandler) {
+      document.removeEventListener('click', this._clickHandler, true);
+    }
+    document.removeEventListener('keydown', this._escHandler);
+  }
+
+  _interceptLinks() {
+    this._clickHandler = (e) => {
+      const link = e.target.closest('a[href="/assess"]');
+      if (!link) return;
+      e.preventDefault();
+      e.stopPropagation();
+      this.show();
+    };
+    document.addEventListener('click', this._clickHandler, true);
+
+    this._escHandler = (e) => {
+      if (e.key === 'Escape' && this._open) this.hide();
+    };
+    document.addEventListener('keydown', this._escHandler);
+  }
+
+  async show() {
+    this._open = true;
+    this._page = 1;
+    // Always re-fetch to pick up newly saved/completed assessments
+    this._patterns = null;
+    this._assessments = null;
+    this._loading = true;
+    this._render();
+    document.body.style.overflow = 'hidden';
+    await this._fetchData();
+    this._loading = false;
+    this._renderContent();
+  }
+
+  hide() {
+    this._open = false;
+    this._search = '';
+    this._page = 1;
+    document.body.style.overflow = '';
+    this._render();
+  }
+
+  async _fetchData() {
+    if (this._fetching) return this._fetching;
+    if (this._patterns) return;
+    this._fetching = this._doFetch();
+    await this._fetching;
+    this._fetching = null;
+  }
+
+  async _doFetch() {
+    try {
+      const [pRes, aRes] = await Promise.all([
+        fetch('/api/v1/patterns?per_page=100'),
+        fetch('/api/v1/assessments')
+      ]);
+      const pData = await pRes.json();
+      this._patterns = (pData.data || []).filter(p =>
+        p.id !== 'SP-999' && p.controls_count >= 25
+      ).sort((a, b) => {
+        const numA = parseInt(a.id.replace('SP-', ''));
+        const numB = parseInt(b.id.replace('SP-', ''));
+        return numB - numA;
+      });
+      if (aRes.ok) {
+        const aData = await aRes.json();
+        this._assessments = {};
+        for (const a of (aData.data || [])) {
+          const pid = a.pattern_id;
+          if (!this._assessments[pid] || (a.status === 'completed' && this._assessments[pid].status !== 'completed')) {
+            this._assessments[pid] = a;
+          }
+        }
+      }
+    } catch {
+      this._patterns = [];
+    }
+  }
+
+  _navigate(patternId, assessmentId) {
+    if (patternId === 'CSF-2.0') {
+      window.location.href = assessmentId ? `/assess/csf?resume=${assessmentId}` : '/assess/csf';
+      return;
+    }
+    const base = `/assess/${patternId.toLowerCase()}`;
+    window.location.href = assessmentId ? `${base}?resume=${assessmentId}` : base;
+  }
+
+  _filteredPatterns() {
+    if (!this._patterns) return [];
+    if (!this._search) return this._patterns;
+    const q = this._search.toLowerCase();
+    return this._patterns.filter(p =>
+      p.title.toLowerCase().includes(q) ||
+      p.id.toLowerCase().includes(q) ||
+      (p.description || '').toLowerCase().includes(q)
+    );
+  }
+
+  _pagedPatterns() {
+    const all = this._filteredPatterns();
+    const start = (this._page - 1) * this._pageSize;
+    return all.slice(start, start + this._pageSize);
+  }
+
+  _totalPages() {
+    return Math.ceil(this._filteredPatterns().length / this._pageSize);
+  }
+
+  _scoreColor(score) {
+    if (score >= 4) return { bg: '#f0fdf4', fg: '#15803d' };
+    if (score >= 3) return { bg: '#fefce8', fg: '#a16207' };
+    if (score >= 2) return { bg: '#fff7ed', fg: '#c2410c' };
+    return { bg: '#fef2f2', fg: '#dc2626' };
+  }
+
+  _borderColor(assessment) {
+    if (!assessment || assessment.status !== 'completed') return '';
+    const score = parseFloat(assessment.overall_score);
+    if (!score) return '3px solid #22c55e';
+    const date = assessment.updated_at || assessment.completed_at;
+    const monthsAgo = date ? (Date.now() - new Date(date + (date.includes('Z') ? '' : 'Z')).getTime()) / (1000*60*60*24*30) : 99;
+    if (monthsAgo > 3) return '3px solid #eab308';
+    if (score >= 4) return '3px solid #22c55e';
+    if (score >= 3) return '3px solid #eab308';
+    if (score >= 2) return '3px solid #f97316';
+    return '3px solid #dc2626';
+  }
+
+  _cardBg(assessment) {
+    if (!assessment || assessment.status !== 'completed' || !assessment.overall_score) return '';
+    const s = parseFloat(assessment.overall_score);
+    if (s >= 4) return 'rgba(34,197,94,0.08)';
+    if (s >= 3) return 'rgba(234,179,8,0.06)';
+    if (s >= 2) return 'rgba(249,115,22,0.06)';
+    return 'rgba(220,38,38,0.06)';
+  }
+
+  _cardHtml(p) {
+    const a = this._assessments || {};
+    const assess = a[p.id];
+    const isComplete = assess?.status === 'completed';
+    const score = assess?.overall_score != null ? parseFloat(assess.overall_score).toFixed(1) : null;
+    const date = assess ? (assess.updated_at || assess.completed_at) : null;
+    const dateObj = date ? new Date(date + (date.includes('Z') ? '' : 'Z')) : null;
+    const dateStr = dateObj ? dateObj.toLocaleDateString('en-GB', { day:'numeric', month:'short', year:'numeric' }) : '';
+    const monthsAgo = dateObj ? (Date.now() - dateObj.getTime()) / (1000*60*60*24*30) : 99;
+    const stale = isComplete && monthsAgo > 3;
+    const borderLeft = this._borderColor(assess);
+    const bg = this._cardBg(assess);
+    const sc = score ? this._scoreColor(parseFloat(score)) : null;
+
+    return `<button class="card" data-pid="${p.id}" data-aid="${assess?.id || ''}" style="${borderLeft ? 'border-left:' + borderLeft + ';' : ''}${bg ? 'background:' + bg + ';' : ''}">
+      <div class="card-header">
+        <span class="card-title">${p.title}</span>
+        ${isComplete && score
+          ? `<span class="score-badge" style="background:${sc.bg};color:${sc.fg}">${score}/5</span>`
+          : assess?.status === 'in_progress'
+            ? '<span class="status-badge">In Progress</span>'
+            : `<span class="card-id">${p.id}</span>`}
+      </div>
+      <p class="card-desc">${(p.description || '').substring(0, 120)}${(p.description || '').length > 120 ? '...' : ''}</p>
+      <div class="card-meta">
+        <span>${p.controls_count} controls</span>
+        <span>${p.threats_count} threats</span>
+        ${dateStr ? `<span style="color:${stale ? '#a16207' : '#15803d'};font-weight:600">${isComplete ? 'Assessed' : 'Started'} ${dateStr}${stale ? ' \u00b7 reassess?' : ''}</span>` : ''}
+      </div>
+    </button>`;
+  }
+
+  _paginationHtml() {
+    const total = this._totalPages();
+    if (total <= 1) return '';
+    const active = 'background:#007EA7;color:white;border-color:#007EA7;';
+    const normal = 'background:white;color:#003459;';
+    const disabled = 'background:#f8fafc;color:#cbd5e1;cursor:default;pointer-events:none;';
+    const base = 'padding:5px 12px;border-radius:5px;font-size:12px;font-weight:600;cursor:pointer;border:1px solid #e2e8f0;transition:all 0.15s;';
+
+    let html = `<button data-page="${this._page - 1}" style="${base}${this._page === 1 ? disabled : normal}" ${this._page === 1 ? 'disabled' : ''}>&larr;</button>`;
+    for (let i = 1; i <= total; i++) {
+      html += `<button data-page="${i}" style="${base}${i === this._page ? active : normal}">${i}</button>`;
+    }
+    html += `<button data-page="${this._page + 1}" style="${base}${this._page === total ? disabled : normal}" ${this._page === total ? 'disabled' : ''}>&rarr;</button>`;
+    return `<div class="pagination">${html}</div>`;
+  }
+
+  _render() {
+    if (!this._open) {
+      this.shadowRoot.innerHTML = '';
+      return;
+    }
+
+    const paged = this._pagedPatterns();
+
+    const cards = this._loading
+      ? '<div class="loading">Loading patterns...</div>'
+      : !paged.length
+        ? '<div class="loading">No patterns found</div>'
+        : paged.map(p => this._cardHtml(p)).join('');
+
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host { display: block; }
+        .overlay {
+          position: fixed; inset: 0; z-index: 9999;
+          display: flex; align-items: flex-start; justify-content: center;
+          background: rgba(0,23,31,0.5); backdrop-filter: blur(4px);
+          padding: 48px 16px; overflow-y: auto;
+        }
+        .modal {
+          background: white; border-radius: 12px; width: 100%; max-width: 720px;
+          box-shadow: 0 20px 60px rgba(0,0,0,0.3); animation: slideUp 0.2s ease-out;
+        }
+        @keyframes slideUp {
+          from { opacity: 0; transform: translateY(20px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        .modal-header {
+          display: flex; align-items: center; justify-content: space-between;
+          padding: 20px 24px; border-bottom: 1px solid #e2e8f0;
+        }
+        .modal-title { font-size: 18px; font-weight: 700; color: #003459; }
+        .header-links { display: flex; align-items: center; gap: 16px; }
+        .dashboard-link {
+          font-size: 13px; color: #007EA7; text-decoration: none; font-weight: 600;
+        }
+        .dashboard-link:hover { color: #003459; }
+        .close-btn {
+          background: none; border: none; cursor: pointer; padding: 4px;
+          color: #94a3b8; font-size: 20px; line-height: 1;
+        }
+        .close-btn:hover { color: #003459; }
+        .search-bar {
+          padding: 12px 24px; border-bottom: 1px solid #e2e8f0;
+        }
+        .search-input {
+          width: 100%; padding: 8px 12px; border: 1px solid #e2e8f0; border-radius: 6px;
+          font-size: 14px; outline: none; font-family: inherit; box-sizing: border-box;
+        }
+        .search-input:focus { border-color: #007EA7; box-shadow: 0 0 0 2px rgba(0,126,167,0.15); }
+        .search-input::placeholder { color: #94a3b8; }
+        .card-grid {
+          padding: 16px 24px 8px; display: grid; gap: 12px;
+          max-height: 55vh; overflow-y: auto;
+        }
+        .loading {
+          text-align: center; padding: 32px; color: #64748b; font-size: 14px;
+        }
+        .card {
+          display: block; width: 100%; text-align: left; background: white;
+          border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px;
+          cursor: pointer; transition: all 0.15s; font-family: inherit;
+          font-size: inherit;
+        }
+        .card:hover { border-color: #007EA7; box-shadow: 0 2px 8px rgba(0,126,167,0.12); }
+        .card-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+        .card-title { font-size: 15px; font-weight: 600; color: #003459; }
+        .card:hover .card-title { color: #007EA7; }
+        .card-id { font-size: 11px; color: #94a3b8; font-family: monospace; }
+        .score-badge {
+          display: inline-flex; align-items: center; padding: 3px 10px;
+          border-radius: 14px; font-size: 14px; font-weight: 700;
+        }
+        .status-badge {
+          display: inline-flex; align-items: center; gap: 4px;
+          background: #fefce8; color: #a16207; padding: 2px 8px;
+          border-radius: 12px; font-size: 11px; font-weight: 600;
+        }
+        .card-desc { font-size: 12px; color: #64748b; line-height: 1.5; margin-bottom: 8px; }
+        .card-meta { display: flex; gap: 12px; font-size: 11px; color: #94a3b8; }
+        .pagination {
+          display: flex; align-items: center; justify-content: center; gap: 4px;
+          padding: 12px 24px 20px;
+        }
+        @media (min-width: 640px) {
+          .card-grid { grid-template-columns: 1fr 1fr; }
+        }
+      </style>
+      <div class="overlay" data-action="close-overlay">
+        <div class="modal">
+          <div class="modal-header">
+            <span class="modal-title">Security Maturity Assessment</span>
+            <div class="header-links">
+              <a href="/assess/dashboard" class="dashboard-link">My Assessments &rarr;</a>
+              <button class="close-btn" data-action="close" aria-label="Close">&times;</button>
+            </div>
+          </div>
+          <div class="search-bar">
+            <input class="search-input" type="text" placeholder="Search patterns..." value="${this._search}" />
+          </div>
+          <div style="padding:8px 24px 0;font-size:11px;color:#94a3b8;display:flex;align-items:center;gap:4px">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0110 0v4"/></svg>
+            End-to-end encrypted. Your scores are encrypted in your browser before reaching our servers.
+          </div>
+          <div class="card-grid">${cards}</div>
+          ${this._paginationHtml()}
+        </div>
+      </div>`;
+
+    const root = this.shadowRoot;
+    root.querySelector('[data-action="close-overlay"]').addEventListener('click', (e) => {
+      if (e.target.hasAttribute('data-action')) this.hide();
+    });
+    root.querySelector('[data-action="close"]').addEventListener('click', () => this.hide());
+    root.querySelector('.search-input').addEventListener('input', (e) => {
+      this._search = e.target.value;
+      this._page = 1;
+      this._renderContent();
+    });
+    requestAnimationFrame(() => root.querySelector('.search-input')?.focus());
+    this._bindCards();
+    this._bindPagination();
+  }
+
+  _csfCardHtml() {
+    const a = this._assessments || {};
+    const assess = a['CSF-2.0'];
+    const isComplete = assess?.status === 'completed';
+    const score = assess?.overall_score != null ? parseFloat(assess.overall_score).toFixed(1) : null;
+    const sc = score ? this._scoreColor(parseFloat(score)) : null;
+
+    return `<button class="card" data-pid="CSF-2.0" data-aid="${assess?.id || ''}" style="border-left:3px solid #6366f1;grid-column:1/-1">
+      <div class="card-header">
+        <span class="card-title" style="color:#6366f1">NIST CSF 2.0</span>
+        ${isComplete && score
+          ? `<span class="score-badge" style="background:${sc.bg};color:${sc.fg}">${score}/5</span>`
+          : assess?.status === 'in_progress'
+            ? '<span class="status-badge">In Progress</span>'
+            : '<span class="card-id" style="background:#6366f1;color:white;padding:2px 8px;border-radius:4px;font-size:10px">Framework</span>'}
+      </div>
+      <p class="card-desc">Score current vs target maturity across 6 functions and 22 categories.</p>
+      <div class="card-meta">
+        <span>6 functions</span>
+        <span>22 categories</span>
+        <span>Current + Target</span>
+      </div>
+    </button>`;
+  }
+
+  _renderContent() {
+    const grid = this.shadowRoot.querySelector('.card-grid');
+    if (!grid) return;
+    const paged = this._pagedPatterns();
+
+    if (!paged.length && !this._search) {
+      grid.innerHTML = this._csfCardHtml() + '<div class="loading">No patterns found</div>';
+    } else if (!paged.length) {
+      grid.innerHTML = '<div class="loading">No patterns found</div>';
+    } else {
+      // Show CSF card on first page when not searching
+      const csfCard = (!this._search && this._page === 1) ? this._csfCardHtml() : '';
+      grid.innerHTML = csfCard + paged.map(p => this._cardHtml(p)).join('');
+    }
+
+    // Update pagination
+    const modal = this.shadowRoot.querySelector('.modal');
+    const oldPag = this.shadowRoot.querySelector('.pagination');
+    if (oldPag) oldPag.remove();
+    const pagHtml = this._paginationHtml();
+    if (pagHtml) modal.insertAdjacentHTML('beforeend', pagHtml);
+
+    this._bindCards();
+    this._bindPagination();
+  }
+
+  _bindCards() {
+    this.shadowRoot.querySelectorAll('.card').forEach(card => {
+      card.addEventListener('click', () => {
+        this._navigate(card.dataset.pid, card.dataset.aid || null);
+      });
+    });
+  }
+
+  _bindPagination() {
+    const total = this._totalPages();
+    this.shadowRoot.querySelectorAll('.pagination button[data-page]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const p = parseInt(btn.dataset.page);
+        if (p >= 1 && p <= total) {
+          this._page = p;
+          this._renderContent();
+          this.shadowRoot.querySelector('.card-grid')?.scrollTo(0, 0);
+        }
+      });
+    });
+  }
+}
+
+customElements.define('osa-assess-picker', OsaAssessPicker);

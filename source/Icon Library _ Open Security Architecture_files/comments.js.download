@@ -1,0 +1,458 @@
+/**
+ * <osa-comments> Web Component
+ * Threaded comments with OAuth sign-in for OSA pattern and blog pages.
+ * ~8KB gzipped. No dependencies.
+ */
+class OsaComments extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: 'open' });
+    this._user = null;
+    this._providers = [];
+    this._comments = [];
+    this._loading = true;
+    this._replyTo = null;
+    this._editingId = null;
+  }
+
+  static get observedAttributes() {
+    return ['page-type', 'page-id'];
+  }
+
+  get pageType() { return this.getAttribute('page-type'); }
+  get pageId() { return this.getAttribute('page-id'); }
+
+  connectedCallback() {
+    this._render();
+    this._init();
+  }
+
+  async _init() {
+    await Promise.all([this._fetchUser(), this._fetchComments()]);
+    this._loading = false;
+    this._render();
+  }
+
+  async _fetchUser() {
+    try {
+      const res = await fetch('/api/auth/me');
+      const data = await res.json();
+      this._user = data.user;
+      this._providers = data.providers || [];
+    } catch {
+      this._user = null;
+      this._providers = [];
+    }
+  }
+
+  async _fetchComments() {
+    try {
+      const res = await fetch(`/api/comments?page_type=${this.pageType}&page_id=${this.pageId}`);
+      const data = await res.json();
+      this._comments = data.comments || [];
+    } catch { this._comments = []; }
+  }
+
+  _timeAgo(dateStr) {
+    const seconds = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000);
+    if (seconds < 60) return 'just now';
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return `${minutes}m ago`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours}h ago`;
+    const days = Math.floor(hours / 24);
+    if (days < 30) return `${days}d ago`;
+    return new Date(dateStr).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+
+  _providerIcon(provider) {
+    const icons = {
+      github: '<svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M12 0c-6.626 0-12 5.373-12 12 0 5.302 3.438 9.8 8.207 11.387.599.111.793-.261.793-.577v-2.234c-3.338.726-4.033-1.416-4.033-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.089-.745.083-.729.083-.729 1.205.084 1.839 1.237 1.839 1.237 1.07 1.834 2.807 1.304 3.492.997.107-.775.418-1.305.762-1.604-2.665-.305-5.467-1.334-5.467-5.931 0-1.311.469-2.381 1.236-3.221-.124-.303-.535-1.524.117-3.176 0 0 1.008-.322 3.301 1.23.957-.266 1.983-.399 3.003-.404 1.02.005 2.047.138 3.006.404 2.291-1.552 3.297-1.23 3.297-1.23.653 1.653.242 2.874.118 3.176.77.84 1.235 1.911 1.235 3.221 0 4.609-2.807 5.624-5.479 5.921.43.372.823 1.102.823 2.222v3.293c0 .319.192.694.801.576 4.765-1.589 8.199-6.086 8.199-11.386 0-6.627-5.373-12-12-12z"/></svg>',
+      linkedin: '<svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M20.447 20.452h-3.554v-5.569c0-1.328-.027-3.037-1.852-3.037-1.853 0-2.136 1.445-2.136 2.939v5.667H9.351V9h3.414v1.561h.046c.477-.9 1.637-1.85 3.37-1.85 3.601 0 4.267 2.37 4.267 5.455v6.286zM5.337 7.433c-1.144 0-2.063-.926-2.063-2.065 0-1.138.92-2.063 2.063-2.063 1.14 0 2.064.925 2.064 2.063 0 1.139-.925 2.065-2.064 2.065zm1.782 13.019H3.555V9h3.564v11.452zM22.225 0H1.771C.792 0 0 .774 0 1.729v20.542C0 23.227.792 24 1.771 24h20.451C23.2 24 24 23.227 24 22.271V1.729C24 .774 23.2 0 22.222 0h.003z"/></svg>',
+      google: '<svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg>',
+    };
+    return icons[provider] || '';
+  }
+
+  _renderLoginButtons() {
+    if (this._providers.length === 0) return '';
+    const returnUrl = encodeURIComponent(window.location.pathname);
+    const labels = { github: 'GitHub', linkedin: 'LinkedIn', google: 'Google' };
+    const buttons = this._providers.map(p =>
+      `<a href="/api/auth/${p}?return=${returnUrl}" class="btn btn-${p}">
+        ${this._providerIcon(p)}
+        <span>${labels[p] || p}</span>
+      </a>`
+    ).join('');
+    return `
+      <div class="login-section">
+        <p class="login-prompt">Sign in to join the discussion</p>
+        <div class="login-buttons">${buttons}</div>
+      </div>`;
+  }
+
+  _renderCommentForm(parentId = null) {
+    const placeholder = parentId ? 'Write a reply...' : 'Share your thoughts on this pattern...';
+    const formId = parentId ? `reply-form-${parentId}` : 'comment-form';
+    return `
+      <form class="comment-form" id="${formId}" data-parent="${parentId || ''}">
+        <div class="form-header">
+          <img src="${this._user.avatar_url || ''}" alt="" class="avatar avatar-sm" />
+          <span class="user-name">${this._esc(this._user.display_name)}</span>
+        </div>
+        <textarea
+          name="body"
+          placeholder="${placeholder}"
+          maxlength="2000"
+          rows="3"
+          required
+          aria-label="${parentId ? 'Reply' : 'Comment'}"
+        ></textarea>
+        <div class="form-footer">
+          <span class="char-count"><span class="count">0</span>/2000</span>
+          <div class="form-actions">
+            ${parentId ? '<button type="button" class="btn btn-cancel" data-action="cancel-reply">Cancel</button>' : ''}
+            <button type="submit" class="btn btn-primary">Post</button>
+          </div>
+        </div>
+      </form>`;
+  }
+
+  _renderComment(comment, isReply = false) {
+    const replies = isReply ? [] : this._comments.filter(c => c.parent_id === comment.id);
+    const isEditing = this._editingId === comment.id;
+
+    return `
+      <article class="comment ${isReply ? 'comment-reply' : ''}" id="c-${comment.id}" data-id="${comment.id}">
+        <div class="comment-header">
+          <img src="${comment.avatar_url || ''}" alt="" class="avatar avatar-sm" />
+          <div class="comment-meta">
+            ${comment.profile_url
+              ? `<a href="${comment.profile_url}" class="author-link" target="_blank" rel="noopener">${this._esc(comment.display_name)}</a>`
+              : `<span class="author-name">${this._esc(comment.display_name)}</span>`
+            }
+            <span class="provider-badge">${this._providerIcon(comment.provider)}</span>
+            <time datetime="${comment.created_at}" class="comment-time">${this._timeAgo(comment.created_at)}</time>
+            ${comment.updated_at !== comment.created_at ? '<span class="edited">(edited)</span>' : ''}
+          </div>
+        </div>
+        ${isEditing ? `
+          <form class="edit-form" data-id="${comment.id}">
+            <textarea name="body" maxlength="2000" rows="3" required aria-label="Edit comment">${this._esc(comment.body)}</textarea>
+            <div class="form-footer">
+              <span class="char-count"><span class="count">${comment.body.length}</span>/2000</span>
+              <div class="form-actions">
+                <button type="button" class="btn btn-cancel" data-action="cancel-edit">Cancel</button>
+                <button type="submit" class="btn btn-primary">Save</button>
+              </div>
+            </div>
+          </form>
+        ` : `
+          <div class="comment-body">${comment.body_html}</div>
+        `}
+        <div class="comment-actions">
+          <button class="action-btn vote-btn ${comment.user_voted ? 'voted' : ''}"
+                  data-action="vote" data-id="${comment.id}"
+                  ${!this._user || comment.is_author ? 'disabled' : ''}
+                  aria-label="Upvote">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M8 3 L2 10 L6 10 L6 13 L10 13 L10 10 L14 10 Z"/>
+            </svg>
+            <span class="vote-count">${comment.vote_count || 0}</span>
+          </button>
+          ${this._user && !isReply && !comment.parent_id ? `
+            <button class="action-btn" data-action="reply" data-id="${comment.id}">Reply</button>
+          ` : ''}
+          ${comment.is_author ? `
+            <button class="action-btn" data-action="edit" data-id="${comment.id}">Edit</button>
+            <button class="action-btn action-delete" data-action="delete" data-id="${comment.id}">Delete</button>
+          ` : ''}
+        </div>
+        ${this._replyTo === comment.id && this._user ? `
+          <div class="reply-form-wrapper">
+            ${this._renderCommentForm(comment.id)}
+          </div>
+        ` : ''}
+        ${replies.length > 0 ? `
+          <div class="replies">
+            ${replies.map(r => this._renderComment(r, true)).join('')}
+          </div>
+        ` : ''}
+      </article>`;
+  }
+
+  _esc(str) {
+    const d = document.createElement('div');
+    d.textContent = str;
+    return d.innerHTML;
+  }
+
+  _render() {
+    const topLevel = this._comments.filter(c => !c.parent_id);
+    const count = this._comments.length;
+
+    this.shadowRoot.innerHTML = `
+      <style>${this._styles()}</style>
+      <section class="comments-section" aria-label="Comments">
+        <h2 class="section-title">Discussion${count > 0 ? ` (${count})` : ''}</h2>
+        ${this._loading ? '<div class="loading">Loading comments...</div>' : ''}
+        ${!this._loading && this._user ? this._renderCommentForm() : ''}
+        ${!this._loading && !this._user ? this._renderLoginButtons() : ''}
+        ${!this._loading && this._user ? `
+          <div class="user-bar">
+            Signed in as <strong>${this._esc(this._user.display_name)}</strong>
+            <button class="action-btn" data-action="logout">Sign out</button>
+          </div>
+        ` : ''}
+        <div class="comments-list">
+          ${topLevel.map(c => this._renderComment(c)).join('')}
+        </div>
+        ${!this._loading && topLevel.length === 0 ? '<p class="empty">No comments yet. Be the first to share your thoughts.</p>' : ''}
+      </section>
+    `;
+
+    this._attachEvents();
+  }
+
+  _attachEvents() {
+    const root = this.shadowRoot;
+
+    // Comment form submit
+    root.querySelectorAll('.comment-form').forEach(form => {
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        this._submitComment(form);
+      });
+      const textarea = form.querySelector('textarea');
+      const counter = form.querySelector('.count');
+      textarea?.addEventListener('input', () => {
+        if (counter) counter.textContent = textarea.value.length;
+      });
+    });
+
+    // Edit form submit
+    root.querySelectorAll('.edit-form').forEach(form => {
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        this._submitEdit(form);
+      });
+      const textarea = form.querySelector('textarea');
+      const counter = form.querySelector('.count');
+      textarea?.addEventListener('input', () => {
+        if (counter) counter.textContent = textarea.value.length;
+      });
+    });
+
+    // Action buttons (vote, reply, edit, delete, logout, cancel)
+    root.querySelectorAll('[data-action]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        const action = btn.dataset.action;
+        const id = btn.dataset.id;
+        if (action === 'vote') this._vote(id);
+        else if (action === 'reply') { this._replyTo = id; this._render(); }
+        else if (action === 'cancel-reply') { this._replyTo = null; this._render(); }
+        else if (action === 'edit') { this._editingId = id; this._render(); }
+        else if (action === 'cancel-edit') { this._editingId = null; this._render(); }
+        else if (action === 'delete') this._deleteComment(id);
+        else if (action === 'logout') this._logout();
+      });
+    });
+  }
+
+  async _submitComment(form) {
+    const textarea = form.querySelector('textarea');
+    const body = textarea.value.trim();
+    if (!body) return;
+
+    const submitBtn = form.querySelector('[type="submit"]');
+    submitBtn.disabled = true;
+    submitBtn.textContent = 'Posting...';
+
+    try {
+      const res = await fetch('/api/comments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          page_type: this.pageType,
+          page_id: this.pageId,
+          body,
+          parent_id: form.dataset.parent || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        this._showError(form, data.error || 'Failed to post comment');
+        return;
+      }
+      this._comments.push(data.comment);
+      this._replyTo = null;
+      this._render();
+    } catch {
+      this._showError(form, 'Network error. Please try again.');
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'Post';
+    }
+  }
+
+  async _submitEdit(form) {
+    const textarea = form.querySelector('textarea');
+    const body = textarea.value.trim();
+    if (!body) return;
+
+    const commentId = form.dataset.id;
+    const submitBtn = form.querySelector('[type="submit"]');
+    submitBtn.disabled = true;
+
+    try {
+      const res = await fetch(`/api/comments/${commentId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ body }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        this._showError(form, data.error || 'Failed to update');
+        return;
+      }
+      const idx = this._comments.findIndex(c => c.id === commentId);
+      if (idx !== -1) {
+        this._comments[idx].body = data.body;
+        this._comments[idx].body_html = data.body_html;
+        this._comments[idx].updated_at = new Date().toISOString();
+      }
+      this._editingId = null;
+      this._render();
+    } catch {
+      this._showError(form, 'Network error.');
+    } finally {
+      submitBtn.disabled = false;
+    }
+  }
+
+  async _vote(commentId) {
+    try {
+      const res = await fetch(`/api/comments/${commentId}/vote`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) return;
+      const idx = this._comments.findIndex(c => c.id === commentId);
+      if (idx !== -1) {
+        this._comments[idx].user_voted = data.voted;
+        this._comments[idx].vote_count = data.vote_count;
+        this._render();
+      }
+    } catch { /* silent */ }
+  }
+
+  async _deleteComment(commentId) {
+    if (!confirm('Delete this comment?')) return;
+    try {
+      const res = await fetch(`/api/comments/${commentId}`, { method: 'DELETE' });
+      if (res.ok) {
+        this._comments = this._comments.filter(c => c.id !== commentId && c.parent_id !== commentId);
+        this._render();
+      }
+    } catch { /* silent */ }
+  }
+
+  async _logout() {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    this._user = null;
+    this._render();
+  }
+
+  _showError(form, msg) {
+    let el = form.querySelector('.form-error');
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'form-error';
+      form.insertBefore(el, form.querySelector('.form-footer'));
+    }
+    el.textContent = msg;
+    setTimeout(() => el.remove(), 5000);
+  }
+
+  _styles() {
+    return `
+      :host { display: block; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #1e293b; }
+      *, *::before, *::after { box-sizing: border-box; }
+
+      .comments-section { max-width: 100%; padding: 2rem 0; }
+      .section-title { font-size: 1.25rem; font-weight: 600; margin: 0 0 1.5rem; padding-bottom: 0.75rem; border-bottom: 2px solid #e2e8f0; }
+
+      .loading { text-align: center; padding: 2rem; color: #64748b; }
+      .empty { text-align: center; padding: 2rem; color: #94a3b8; font-style: italic; }
+
+      /* Login */
+      .login-section { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 1.5rem; margin-bottom: 1.5rem; text-align: center; }
+      .login-prompt { margin: 0 0 1rem; color: #475569; }
+      .login-buttons { display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap; }
+
+      /* Buttons */
+      .btn { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.5rem 1rem; border-radius: 6px; font-size: 0.875rem; font-weight: 500; text-decoration: none; border: 1px solid #d1d5db; cursor: pointer; transition: all 0.15s; }
+      .btn:hover { opacity: 0.9; }
+      .btn-primary { background: #007EA7; color: white; border-color: #007EA7; }
+      .btn-primary:hover { background: #006a8e; }
+      .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+      .btn-cancel { background: transparent; color: #64748b; border-color: #d1d5db; }
+      .btn-github { background: #24292e; color: white; border-color: #24292e; }
+      .btn-linkedin { background: #0A66C2; color: white; border-color: #0A66C2; font-size: 0.9375rem; padding: 0.625rem 1.25rem; }
+      .btn-google { background: white; color: #3c4043; border-color: #dadce0; }
+
+      /* User bar */
+      .user-bar { font-size: 0.8125rem; color: #64748b; margin: 0.75rem 0 1rem; display: flex; align-items: center; gap: 0.5rem; }
+
+      /* Comment form */
+      .comment-form, .edit-form { margin-bottom: 1.5rem; }
+      .form-header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+      .user-name { font-size: 0.875rem; font-weight: 500; }
+      textarea { width: 100%; padding: 0.75rem; border: 1px solid #d1d5db; border-radius: 6px; font-family: inherit; font-size: 0.875rem; resize: vertical; min-height: 80px; line-height: 1.5; }
+      textarea:focus { outline: none; border-color: #007EA7; box-shadow: 0 0 0 3px rgba(0,126,167,0.1); }
+      .form-footer { display: flex; justify-content: space-between; align-items: center; margin-top: 0.5rem; }
+      .form-actions { display: flex; gap: 0.5rem; }
+      .char-count { font-size: 0.75rem; color: #94a3b8; }
+      .form-error { background: #fef2f2; color: #dc2626; border: 1px solid #fecaca; border-radius: 6px; padding: 0.5rem 0.75rem; margin: 0.5rem 0; font-size: 0.8125rem; }
+
+      /* Comments list */
+      .comments-list { display: flex; flex-direction: column; gap: 0; }
+      .comment { padding: 1rem 0; border-bottom: 1px solid #f1f5f9; }
+      .comment:last-child { border-bottom: none; }
+      .comment-reply { margin-left: 2rem; padding-left: 1rem; border-left: 2px solid #e2e8f0; border-bottom: none; }
+      .comment-header { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+      .comment-meta { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; font-size: 0.8125rem; }
+      .author-link, .author-name { font-weight: 600; color: #1e293b; text-decoration: none; }
+      .author-link:hover { color: #007EA7; }
+      .provider-badge { display: flex; color: #94a3b8; }
+      .comment-time { color: #94a3b8; }
+      .edited { color: #94a3b8; font-size: 0.75rem; }
+      .comment-body { font-size: 0.9375rem; line-height: 1.6; color: #334155; margin-bottom: 0.5rem; overflow-wrap: break-word; }
+      .comment-body code { background: #f1f5f9; padding: 0.125rem 0.375rem; border-radius: 3px; font-size: 0.8125rem; }
+
+      /* Actions */
+      .comment-actions { display: flex; gap: 0.75rem; align-items: center; }
+      .action-btn { background: none; border: none; cursor: pointer; font-size: 0.8125rem; color: #94a3b8; display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.25rem 0; transition: color 0.15s; }
+      .action-btn:hover { color: #475569; }
+      .action-btn:disabled { cursor: default; opacity: 0.5; }
+      .action-btn:disabled:hover { color: #94a3b8; }
+      .action-delete:hover { color: #dc2626; }
+      .vote-btn.voted { color: #007EA7; font-weight: 600; }
+      .vote-count { font-variant-numeric: tabular-nums; }
+
+      /* Avatar */
+      .avatar { border-radius: 50%; object-fit: cover; background: #e2e8f0; }
+      .avatar-sm { width: 28px; height: 28px; }
+
+      /* Reply form wrapper */
+      .reply-form-wrapper { margin-top: 0.75rem; padding-left: 2rem; }
+      .replies { margin-top: 0.5rem; }
+
+      @media (max-width: 640px) {
+        .comment-reply { margin-left: 1rem; }
+        .reply-form-wrapper { padding-left: 1rem; }
+        .login-buttons { flex-direction: column; align-items: stretch; }
+      }
+    `;
+  }
+}
+
+customElements.define('osa-comments', OsaComments);
